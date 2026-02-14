@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Full Auto AI Matches Bot</title>
+<script src="https://cdn.jsdelivr.net/npm/@deriv/deriv-api/dist/DerivAPIBasic.js"></script>
+<style>
+body{background:#0f172a;color:white;font-family:Arial;text-align:center}
+.box{background:#1e293b;margin:10px;padding:15px;border-radius:10px}
+.green{color:#00ff99}
+.red{color:#ff4d4d}
+</style>
+</head>
+<body>
+
+<h2>🤖 Full Auto AI Matches Bot</h2>
+
+<div class="box">
+<input type="text" id="token" placeholder="API Token"><br>
+<select id="symbol">
+<option value="R_10">Volatility 10</option>
+<option value="R_25">Volatility 25</option>
+<option value="R_50">Volatility 50</option>
+<option value="R_75">Volatility 75</option>
+<option value="R_100" selected>Volatility 100</option>
+</select><br>
+<input type="number" id="stake" placeholder="Base Stake" step="0.01"><br>
+<input type="number" id="multiplier" value="1.5" step="0.1"><br>
+<input type="number" id="maxSteps" value="3"><br>
+<input type="number" id="stoploss" placeholder="Stop Loss"><br>
+<input type="number" id="takeprofit" placeholder="Take Profit"><br>
+<button onclick="startBot()">Start</button>
+<button onclick="stopBot()">Stop</button>
+</div>
+
+<div class="box">
+<h3>Hot Digit: <span id="hot">-</span></h3>
+<h3>Strength: <span id="strength">-</span></h3>
+<h3>Confidence: <span id="confidence">-</span></h3>
+<h3>Profit: $<span id="profit">0</span></h3>
+<h3>Martingale Step: <span id="step">0</span></h3>
+<h3 id="status">Stopped</h3>
+</div>
+
+<script>
+let api, connection;
+let ticks=[];
+let running=false;
+let totalProfit=0;
+let baseStake,currentStake,step=0;
+
+async function startBot(){
+const token=document.getElementById("token").value;
+connection=new WebSocket("wss://ws.derivws.com/websockets/v3?app_id=1089");
+api=new DerivAPIBasic({connection});
+await api.authorize(token);
+
+baseStake=parseFloat(document.getElementById("stake").value);
+currentStake=baseStake;
+totalProfit=0;
+step=0;
+running=true;
+
+streamTicks();
+}
+
+function stopBot(){
+running=false;
+document.getElementById("status").innerText="Stopped";
+}
+
+function streamTicks(){
+const symbol=document.getElementById("symbol").value;
+
+api.subscribe({ticks:symbol}).subscribe(data=>{
+let digit=parseInt(data.tick.quote.toString().slice(-1));
+ticks.push(digit);
+if(ticks.length>100) ticks.shift();
+
+if(running) analyzeAndTrade(symbol);
+});
+}
+
+function analyzeAndTrade(symbol){
+if(ticks.length<30) return;
+
+let count=Array(10).fill(0);
+ticks.forEach(d=>count[d]++);
+
+let maxCount=Math.max(...count);
+let hot=count.indexOf(maxCount);
+let percent=(maxCount/ticks.length)*100;
+let confidence=Math.round(percent*3);
+
+document.getElementById("hot").innerText=hot+" ("+percent.toFixed(1)+"%)";
+document.getElementById("confidence").innerText=confidence+"%";
+
+let strength="LOW";
+if(percent>18) strength="HIGH";
+else if(percent>14) strength="MEDIUM";
+document.getElementById("strength").innerText=strength;
+
+if(percent>=18 && confidence>=60){
+trade(symbol,hot);
+}
+}
+
+async function trade(symbol,digit){
+running=false;
+
+let multiplier=parseFloat(document.getElementById("multiplier").value);
+let maxSteps=parseInt(document.getElementById("maxSteps").value);
+let stopLoss=parseFloat(document.getElementById("stoploss").value);
+let takeProfit=parseFloat(document.getElementById("takeprofit").value);
+
+const proposal=await api.proposal({
+proposal:1,
+amount:currentStake,
+basis:"stake",
+contract_type:"DIGITMATCH",
+currency:"USD",
+duration:1,
+duration_unit:"t",
+symbol:symbol,
+barrier:digit
+});
+
+const buy=await api.buy({buy:proposal.proposal.id,price:currentStake});
+
+api.proposalOpenContract({contract_id:buy.buy.contract_id})
+.subscribe(data=>{
+if(data.proposal_open_contract.is_sold){
+
+let profit=data.proposal_open_contract.profit;
+totalProfit+=profit;
+document.getElementById("profit").innerText=totalProfit.toFixed(2);
+
+if(profit>0){
+currentStake=baseStake;
+step=0;
+document.getElementById("status").innerHTML="<span class='green'>Won</span>";
+}else{
+step++;
+if(step<=maxSteps){
+currentStake*=multiplier;
+}else{
+stopBot();
+return;
+}
+document.getElementById("status").innerHTML="<span class='red'>Lost</span>";
+}
+
+document.getElementById("step").innerText=step;
+
+if(totalProfit<=-stopLoss || totalProfit>=takeProfit){
+stopBot();
+return;
+}
+
+running=true;
+}
+});
+}
+</script>
+
+</body>
+</html>b
